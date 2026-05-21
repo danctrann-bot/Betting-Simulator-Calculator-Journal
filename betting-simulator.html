@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Bet Simulator"/>
+<meta name="theme-color" content="#0d1117"/>
+<link rel="manifest" href="manifest.json"/>
+<link rel="apple-touch-icon" href="icon.png"/>
+<title>Sports Betting Portfolio Simulator</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{height:100%}
+  body{
+    background:#0d1117;
+    color:#e6edf3;
+    font-family:-apple-system,'SF Pro Text','Segoe UI','Helvetica Neue',Arial,sans-serif;
+    font-size:15px;
+    line-height:1.55;
+    -webkit-font-smoothing:antialiased;
+    min-height:100%;
+    padding-top:env(safe-area-inset-top);
+    padding-bottom:env(safe-area-inset-bottom);
+    padding-left:env(safe-area-inset-left);
+    padding-right:env(safe-area-inset-right);
+  }
+  button,input{-webkit-tap-highlight-color:transparent}
+  input[type=range]{
+    cursor:pointer;height:6px;border-radius:3px;margin-top:4px;
+    -webkit-appearance:none;appearance:none;
+    background:#30363d;outline:none;
+  }
+  input[type=range]::-webkit-slider-thumb{
+    -webkit-appearance:none;appearance:none;
+    width:22px;height:22px;border-radius:50%;
+    cursor:pointer;border:2px solid #0d1117;
+    box-shadow:0 0 4px rgba(0,0,0,0.5);
+  }
+  input[type=number],input[type=text]{outline:none;font-family:inherit;font-size:16px}
+  input[type=number]:focus,input[type=text]:focus{border-color:#58a6ff!important}
+  button{cursor:pointer;transition:all 0.12s;font-family:inherit;-webkit-tap-highlight-color:transparent}
+  td,th{font-size:13px}
+  @media(max-width:640px){
+    .grid3{grid-template-columns:1fr 1fr!important}
+    .grid5{grid-template-columns:1fr 1fr!important}
+    .grid6{grid-template-columns:1fr 1fr 1fr!important}
+    .grid2{grid-template-columns:1fr!important}
+    .platform-grid{grid-template-columns:1fr 1fr!important}
+    .main-pad{padding:16px 12px!important}
+    h1{font-size:20px!important}
+    .section-nav button{font-size:12px!important;padding:8px 4px!important}
+  }
+  @media(max-width:400px){
+    .grid6{grid-template-columns:1fr 1fr!important}
+    .grid3{grid-template-columns:1fr!important}
+  }
+  ::-webkit-scrollbar{width:4px;height:4px}
+  ::-webkit-scrollbar-track{background:#161b22}
+  ::-webkit-scrollbar-thumb{background:#30363d;border-radius:3px}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef, useCallback } = React;
+
+// ══════════════════════════════════════════════════════════════════════════════
+// MATH CORE
+// ══════════════════════════════════════════════════════════════════════════════
+function flexOutcome(betSize, legWinProb, tiers) {
+  let hits = 0;
+  const legs = tiers[0]?.legs ?? 5;
+  for (let i = 0; i < legs; i++) if (Math.random() < legWinProb) hits++;
+  const sorted = [...tiers].sort((a,b)=>b.hits-a.hits);
+  for (const t of sorted) { if (hits >= t.hits) return betSize * (t.payout - 1); }
+  return -betSize;
+}
+function powerOutcome(betSize, legWinProb, payout, legs) {
+  for (let i = 0; i < legs; i++) if (Math.random() >= legWinProb) return -betSize;
+  return betSize * (payout - 1);
+}
+function simOneBet(p, betSize) {
+  if (p.betType==="flex")  return flexOutcome(betSize, p.legWinProb, p.tiers);
+  if (p.betType==="power") return powerOutcome(betSize, p.legWinProb, p.payout, p.legs);
+  return Math.random() < p.winProb ? betSize*(p.payout-1) : -betSize;
+}
+function runSim(weeks, startBank, weeklyDep, params) {
+  let bank = startBank;
+  const snaps = [bank];
+  for (let w=0;w<weeks;w++) {
+    for (let d=0;d<7;d++) {
+      for (const p of params) {
+        const betSize = bank * p.allocation * getSizingFraction(p);
+        if (betSize<=0) continue;
+        for (let i=0;i<p.playsPerDay;i++) { bank+=simOneBet(p,betSize); bank=Math.max(0,bank); }
+      }
+    }
+    bank+=weeklyDep; snaps.push(bank);
+  }
+  return snaps;
+}
+function calcPctiles(allRuns, weeks, n) {
+  return Array.from({length:weeks+1},(_,w)=>{
+    const vals=allRuns.map(r=>r[w]).sort((a,b)=>a-b);
+    return {week:w,p10:vals[Math.floor(0.10*n)],p25:vals[Math.floor(0.25*n)],p50:vals[Math.floor(0.50*n)],p75:vals[Math.floor(0.75*n)],p90:vals[Math.floor(0.90*n)],mean:vals.reduce((a,b)=>a+b,0)/n};
+  });
+}
+function runMC(iters, weeks, startBank, weeklyDep, params) {
+  if (!params.length) return [];
+  const runs=Array.from({length:iters},()=>runSim(weeks,startBank,weeklyDep,params));
+  return calcPctiles(runs,weeks,iters);
+}
+function buildBaseline(weeks, startBank, weeklyDep, apr) {
+  const wr=Math.pow(1+apr,1/52)-1; let b=startBank; const snaps=[b];
+  for(let w=0;w<weeks;w++){b=b*(1+wr)+weeklyDep;snaps.push(b);}
+  return snaps;
+}
+
+// EV
+const _memo={};
+function binomCoeff(n,k){const key=`${n},${k}`;if(_memo[key])return _memo[key];if(k===0||k===n)return(_memo[key]=1);return(_memo[key]=binomCoeff(n-1,k-1)+binomCoeff(n-1,k));}
+function binomialCDF(n,p,minHits){let prob=0;for(let k=minHits;k<=n;k++)prob+=binomCoeff(n,k)*Math.pow(p,k)*Math.pow(1-p,n-k);return prob;}
+function flexEVFromTiers(legP,tiers){
+  const legs=tiers[0]?.legs??5;
+  const ts=[...tiers].sort((a,b)=>b.hits-a.hits);
+  let rem=1,ev=0;
+  for(const t of ts){const prob=binomialCDF(legs,legP,t.hits);const actual=Math.min(prob,rem);ev+=actual*(t.payout-1);rem-=actual;}
+  return(ev+rem*-1)*100;
+}
+function powerEV(legP,legs,payout){const pHit=Math.pow(legP,legs);return(pHit*(payout-1)-(1-pHit))*100;}
+function straightEV(w,payout){return(w*(payout-1)-(1-w))*100;}
+function legProbFromModelEV(targetPct,tiers){
+  const t=targetPct/100;
+  const evFn=lp=>flexEVFromTiers(lp,tiers)/100;
+  if(evFn(0.9999)<t)return null;
+  let lo=0.01,hi=0.9999;
+  for(let i=0;i<60;i++){const m=(lo+hi)/2;evFn(m)<t?lo=m:hi=m;}
+  return(lo+hi)/2;
+}
+
+// Kelly
+function kellyFull(w,payout){const b=payout-1;return Math.max(0,(b*w-(1-w))/b);}
+function kellyForPlatform(p){
+  if(p.betType==="flex"){const legP=p.legWinProb,legs=p.tiers[0]?.legs??5,pHit=Math.pow(legP,legs),ev=flexEVFromTiers(legP,p.tiers)/100;if(ev<=0)return 0;return kellyFull(pHit,ev/pHit+1);}
+  if(p.betType==="power"){return kellyFull(Math.pow(p.legWinProb,p.legs),p.payout);}
+  return kellyFull(p.winProb,p.payout);
+}
+function getSizingFraction(p){
+  if(p.sizingMode==="flat")return p.flatPct/100;
+  const m=p.sizingMode==="quarter"?0.25:p.sizingMode==="half"?0.5:1.0;
+  return kellyForPlatform(p)*m;
+}
+
+// Odds/utils
+function americanToPayout(o){return o>=100?o/100+1:100/Math.abs(o)+1;}
+function fmtOdds(o){return o>=100?`+${o}`:o<=-100?`${o}`:o>0?`+${o}`:`${o}`;}
+function legProbFromOverall(pct,legs){return Math.pow(pct/100,1/legs);}
+const fmt=n=>n==null?"—":Math.abs(n)>=1e6?`$${(n/1e6).toFixed(2)}M`:Math.abs(n)>=1e3?`$${(n/1e3).toFixed(1)}k`:`$${n.toFixed(0)}`;
+function hexToRgb(hex){return[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)).join(",");}
+
+function hydrate(raw){
+  return raw.filter(p=>p.enabled).map(p=>{
+    if(p.betType==="straight"){const payout=americanToPayout(p.americanOdds);return{...p,payout,winProb:p.winPct/100,legWinProb:p.winPct/100};}
+    if(p.betType==="flex"){const legP=p.winPct/100,effectiveLegP=p.modelEV!=null?(legProbFromModelEV(p.modelEV,p.tiers)??legP):legP;const legs=p.tiers[0]?.legs??5,pAllHit=Math.pow(effectiveLegP,legs);return{...p,legWinProb:effectiveLegP,winProb:pAllHit,payout:p.tiers[0]?.payout??10};}
+    if(p.betType==="power"){return{...p,legWinProb:legProbFromOverall(p.winPct,p.legs),winProb:p.winPct/100};}
+    return p;
+  });
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// PLATFORM DEFAULTS
+// ══════════════════════════════════════════════════════════════════════════════
+const FLEX_PP5=[{legs:5,hits:5,payout:10},{legs:5,hits:4,payout:2},{legs:5,hits:3,payout:0.4}];
+const FLEX_PP6=[{legs:6,hits:6,payout:25},{legs:6,hits:5,payout:2},{legs:6,hits:4,payout:0.4}];
+const FLEX_BETR=[{legs:5,hits:5,payout:10},{legs:5,hits:4,payout:2},{legs:5,hits:3,payout:0.4}];
+
+const INIT_PLATFORMS=[
+  {id:"fliff",short:"Fliff",icon:"⚡",color:"#34d399",betType:"straight",enabled:true,allocation:0.15,winPct:56,americanOdds:-115,playsPerDay:5,sizingMode:"flat",flatPct:2,modelEV:null},
+  {id:"prizepicks",short:"PrizePicks",icon:"🏆",color:"#a78bfa",betType:"flex",flexLegs:5,enabled:true,allocation:0.12,winPct:55,tiers:FLEX_PP5,playsPerDay:3,sizingMode:"flat",flatPct:2,modelEV:null},
+  {id:"underdog",short:"Underdog",icon:"🐶",color:"#f97316",betType:"power",legs:2,enabled:true,allocation:0.12,winPct:31,payout:3.5,playsPerDay:5,sizingMode:"flat",flatPct:2,modelEV:null},
+  {id:"onyx",short:"Onyx Odds",icon:"🪨",color:"#64748b",betType:"straight",enabled:true,allocation:0.10,winPct:54,americanOdds:-110,playsPerDay:4,sizingMode:"flat",flatPct:2,modelEV:null},
+  {id:"rebet",short:"Rebet",icon:"🔁",color:"#38bdf8",betType:"straight",enabled:true,allocation:0.10,winPct:54,americanOdds:-108,playsPerDay:4,sizingMode:"flat",flatPct:2,modelEV:null},
+  {id:"betr",short:"Betr Picks",icon:"🎯",color:"#fb7185",betType:"flex",flexLegs:5,enabled:true,allocation:0.12,winPct:55,tiers:FLEX_BETR,playsPerDay:3,sizingMode:"flat",flatPct:2,modelEV:null},
+  {id:"novig",short:"NoVig",icon:"📉",color:"#fbbf24",betType:"straight",enabled:true,allocation:0.10,winPct:55,americanOdds:-105,playsPerDay:4,sizingMode:"flat",flatPct:2,modelEV:null},
+  {id:"prophetx",short:"ProphetX",icon:"🔮",color:"#c084fc",betType:"straight",enabled:true,allocation:0.10,winPct:54,americanOdds:-108,playsPerDay:3,sizingMode:"flat",flatPct:2,modelEV:null},
+  {id:"kalshi",short:"Kalshi",icon:"📊",color:"#2dd4bf",betType:"straight",enabled:true,allocation:0.09,winPct:54,americanOdds:-110,playsPerDay:3,sizingMode:"flat",flatPct:2,modelEV:null},
+];
+
+// ══════════════════════════════════════════════════════════════════════════════
+// CHART
+// ══════════════════════════════════════════════════════════════════════════════
+function Chart({percentiles,baseline,weeks,accent,journalPoints}){
+  const ref=useRef(null);
+  useEffect(()=>{
+    if(!percentiles.length||!ref.current)return;
+    const canvas=ref.current,ctx=canvas.getContext("2d"),W=canvas.width,H=canvas.height;
+    const pad={top:24,right:64,bottom:40,left:78};
+    const allV=[...percentiles.flatMap(p=>[p.p10,p.p90]),...baseline];
+    if(journalPoints?.length)journalPoints.forEach(j=>allV.push(j.balance));
+    const maxV=Math.max(...allV)*1.05;
+    const xs=w=>pad.left+(w/weeks)*(W-pad.left-pad.right);
+    const ys=v=>H-pad.bottom-(v/maxV)*(H-pad.top-pad.bottom);
+    ctx.clearRect(0,0,W,H);ctx.fillStyle="#0d1117";ctx.fillRect(0,0,W,H);
+    for(let i=0;i<=4;i++){const v=(i/4)*maxV,y=ys(v);ctx.strokeStyle="rgba(255,255,255,0.05)";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(pad.left,y);ctx.lineTo(W-pad.right,y);ctx.stroke();ctx.fillStyle="rgba(255,255,255,0.3)";ctx.font="12px monospace";ctx.textAlign="right";ctx.fillText(fmt(v),pad.left-5,y+4);}
+    const steps=Math.min(weeks,8);
+    for(let i=0;i<=steps;i++){const w=Math.round((i/steps)*weeks);ctx.fillStyle="rgba(255,255,255,0.3)";ctx.font="12px monospace";ctx.textAlign="center";ctx.fillText(`W${w}`,xs(w),H-pad.bottom+16);}
+    const rgb=hexToRgb(accent),a=op=>`rgba(${rgb},${op})`;
+    const band=(tk,bk,col)=>{ctx.beginPath();ctx.moveTo(xs(0),ys(percentiles[0][tk]));percentiles.forEach((p,i)=>i&&ctx.lineTo(xs(i),ys(p[tk])));for(let i=percentiles.length-1;i>=0;i--)ctx.lineTo(xs(i),ys(percentiles[i][bk]));ctx.closePath();ctx.fillStyle=col;ctx.fill();};
+    const lineKey=(key,col,lw=2,dash=false)=>{ctx.beginPath();ctx.strokeStyle=col;ctx.lineWidth=lw;ctx.lineJoin="round";ctx.setLineDash(dash?[6,4]:[]);ctx.moveTo(xs(0),ys(percentiles[0][key]));percentiles.forEach((p,i)=>i&&ctx.lineTo(xs(i),ys(p[key])));ctx.stroke();ctx.setLineDash([]);};
+    const lineArr=(arr,col,lw=2,dash=false)=>{ctx.beginPath();ctx.strokeStyle=col;ctx.lineWidth=lw;ctx.lineJoin="round";ctx.setLineDash(dash?[6,4]:[]);ctx.moveTo(xs(0),ys(arr[0]));arr.forEach((v,i)=>i&&ctx.lineTo(xs(i),ys(v)));ctx.stroke();ctx.setLineDash([]);};
+    band("p90","p10",a(0.07));band("p75","p25",a(0.14));
+    lineKey("p10","rgba(252,129,74,0.4)",1);lineKey("p90",a(0.4),1);
+    lineKey("p25",a(0.65),1.5);lineKey("p75",a(0.65),1.5);
+    lineKey("mean","#f0c674",2);lineKey("p50","#fff",2.5);
+    lineArr(baseline,"#4ade80",2,true);
+    const lx=xs(baseline.length-1),ly=ys(baseline[baseline.length-1]);
+    ctx.fillStyle="#4ade80";ctx.font="bold 12px monospace";ctx.textAlign="left";ctx.fillText("HYSA",lx+4,ly+4);
+    if(journalPoints?.length)journalPoints.forEach(j=>{const x=xs(j.week),y=ys(j.balance);ctx.beginPath();ctx.arc(x,y,5,0,Math.PI*2);ctx.fillStyle="#f0c674";ctx.fill();ctx.strokeStyle="#0d1117";ctx.lineWidth=1.5;ctx.stroke();});
+  },[percentiles,baseline,weeks,accent,journalPoints]);
+  return <canvas ref={ref} width={720} height={340} style={{width:"100%",height:"auto",borderRadius:8}}/>;
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// UI PRIMITIVES
+// ══════════════════════════════════════════════════════════════════════════════
+function Row({label,val,color}){return(<div style={{display:"flex",justifyContent:"space-between",fontSize:17,marginBottom:3}}><span style={{color:"#8b949e"}}>{label}</span><span style={{color:color||"#e6edf3",fontWeight:600}}>{val}</span></div>);}
+
+function Slider({label,value,min,max,step,onChange,decimals=2,accent="#58a6ff",suffix=""}){
+  const [editing,setEditing]=React.useState(false);
+  const inputRef=React.useRef(null);
+  const displayVal=decimals?Number(value).toFixed(decimals):Number(value).toLocaleString();
+
+  const commit=(raw)=>{
+    const n=parseFloat(String(raw).replace(/,/g,""));
+    if(!isNaN(n)) onChange(Math.min(max,Math.max(min,n)));
+    setEditing(false);
+  };
+
+  React.useEffect(()=>{ if(editing&&inputRef.current){ inputRef.current.focus(); inputRef.current.select(); } },[editing]);
+
+  return(
+    <div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:4}}>
+        <span style={{color:"#8b949e",fontSize:15}}>{label}</span>
+        {editing
+          ? <input ref={inputRef} type="number" defaultValue={Number(value)} min={min} max={max} step={step}
+              onBlur={e=>commit(e.target.value)}
+              onKeyDown={e=>{if(e.key==="Enter"){e.target.blur();}if(e.key==="Escape")setEditing(false);}}
+              style={{width:100,background:"#0d1117",border:`1px solid ${accent}`,borderRadius:4,
+                color:"#fff",fontSize:15,fontWeight:700,padding:"2px 8px",
+                textAlign:"right",fontFamily:"inherit",outline:"none"}}/>
+          : <span onClick={()=>setEditing(true)} title="Click to type"
+              style={{color:"#fff",fontWeight:700,fontSize:15,cursor:"text",
+                borderBottom:`1px dashed ${accent}88`,paddingBottom:1,userSelect:"none"}}>
+              {displayVal}{suffix}
+            </span>
+        }
+      </div>
+      <input type="range" min={min} max={max} step={step} value={value}
+        onChange={e=>onChange(Number(e.target.value))}
+        style={{width:"100%",accentColor:accent}}/>
+    </div>
+  );
+}
+
+function LegendItem({color,label,dashed,dot}){
+  return(<div style={{display:"flex",alignItems:"center",gap:5}}>{dot?<svg width="12" height="12"><circle cx="6" cy="6" r="5" fill={color}/></svg>:<svg width="22" height="8">{dashed?<line x1="0" y1="4" x2="22" y2="4" stroke={color} strokeWidth="2" strokeDasharray="5,3"/>:<line x1="0" y1="4" x2="22" y2="4" stroke={color} strokeWidth="2"/>}</svg>}<span style={{fontSize:17}}>{label}</span></div>);
+}
+
+function SizingToggle({sizingMode,color,onChange}){
+  const opts=[{k:"flat",l:"Flat"},{k:"quarter",l:"¼K"},{k:"half",l:"½K"},{k:"full",l:"Full K"}];
+  return(<div style={{display:"flex",gap:3}}>{opts.map(o=>(<button key={o.k} onClick={()=>onChange(o.k)} style={{flex:1,padding:"5px 2px",fontSize:18,fontFamily:"inherit",fontWeight:sizingMode===o.k?700:400,background:sizingMode===o.k?`${color}22`:"#161b22",color:sizingMode===o.k?color:"#8b949e",border:`1px solid ${sizingMode===o.k?color:"#30363d"}`,borderRadius:4,cursor:"pointer"}}>{o.l}</button>))}</div>);
+}
+
+function TierRow({tier,onChange}){
+  return(<div style={{display:"flex",gap:8,alignItems:"center",marginBottom:6}}><span style={{color:"#8b949e",fontSize:17,width:40,flexShrink:0}}>{tier.hits}/{tier.legs}</span><input type="number" value={tier.payout} step="0.1" min="0.1" onChange={e=>onChange({...tier,payout:parseFloat(e.target.value)||tier.payout})} style={{flex:1,background:"#0d1117",border:"1px solid #30363d",borderRadius:4,color:"#fff",fontSize:17,padding:"6px 10px",fontFamily:"inherit"}}/><span style={{color:"#484f58",fontSize:18}}>x</span></div>);
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// PLATFORM PANEL
+// ══════════════════════════════════════════════════════════════════════════════
+function PlatformPanel({raw,onChange}){
+  const {color,icon,short,betType,sizingMode,flatPct,playsPerDay,winPct,americanOdds,payout,legs,tiers,flexLegs,modelEV}=raw;
+  const effPayout=betType==="straight"?americanToPayout(americanOdds):payout;
+  const hp=hydrate([{...raw,enabled:true}])[0];
+  const fullK=hp?(kellyForPlatform(hp)*100).toFixed(2):"0.00";
+  const halfK=hp?(kellyForPlatform(hp)*50).toFixed(2):"0.00";
+  const quartK=hp?(kellyForPlatform(hp)*25).toFixed(2):"0.00";
+  const activeK=hp?(getSizingFraction(hp)*100).toFixed(2):"0.00";
+
+  let evDisplay="—",evNum=0;
+  if(betType==="straight"){evNum=straightEV(winPct/100,effPayout);evDisplay=evNum.toFixed(1)+"%";}
+  else if(betType==="power"&&legs){const lp=legProbFromOverall(winPct,legs);evNum=powerEV(lp,legs,payout);evDisplay=evNum.toFixed(1)+"%";}
+  else if(betType==="flex"&&tiers?.length){const lp=winPct/100;evNum=flexEVFromTiers(lp,tiers);evDisplay=evNum.toFixed(1)+"%";}
+
+  const modelLegP=betType==="flex"&&modelEV!=null&&tiers?legProbFromModelEV(modelEV,tiers):null;
+
+  const updateTier=(i,updated)=>{const next=tiers.map((t,ti)=>ti===i?updated:t);onChange({...raw,tiers:next});};
+
+  const setFlexLegs=(n)=>{
+    const newTiers=n===5?[{legs:5,hits:5,payout:tiers[0]?.payout??10},{legs:5,hits:4,payout:tiers[1]?.payout??2},{legs:5,hits:3,payout:tiers[2]?.payout??0.4}]:[{legs:6,hits:6,payout:tiers[0]?.payout??25},{legs:6,hits:5,payout:tiers[1]?.payout??2},{legs:6,hits:4,payout:tiers[2]?.payout??0.4}];
+    onChange({...raw,flexLegs:n,tiers:newTiers});
+  };
+
+  const cs={background:"#0d1117",border:`1px solid ${color}44`,borderRadius:8,padding:"16px",marginBottom:10};
+  const secLabel={fontSize:18,color:"#8b949e",letterSpacing:1,marginBottom:6,display:"block"};
+  const infoBox={marginTop:8,padding:"8px 10px",background:"#161b22",borderRadius:5,fontSize:18,color:"#8b949e",lineHeight:1.8};
+
+  return(
+    <div style={cs}>
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:14}}>
+        <span style={{fontSize:17,fontWeight:700,color,letterSpacing:1}}>{icon} {short.toUpperCase()}</span>
+        <div style={{display:"flex",gap:10,alignItems:"center"}}>
+          <span style={{fontSize:17,color:"#8b949e"}}>Tier EV: <span style={{color:"#f0c674",fontWeight:700}}>{evDisplay}</span></span>
+          {betType==="flex"&&modelEV!=null&&<span style={{fontSize:17,color:"#4ade80",fontWeight:700}}>Model: {modelEV}%</span>}
+        </div>
+      </div>
+
+      {/* Flex type toggle for PrizePicks */}
+      {raw.id==="prizepicks"&&(
+        <div style={{marginBottom:12}}>
+          <span style={secLabel}>FLEX TYPE</span>
+          <div style={{display:"flex",gap:4}}>
+            {[5,6].map(n=>(<button key={n} onClick={()=>setFlexLegs(n)} style={{flex:1,padding:"6px",fontSize:17,fontFamily:"inherit",fontWeight:flexLegs===n?700:400,background:flexLegs===n?`${color}22`:"#161b22",color:flexLegs===n?color:"#8b949e",border:`1px solid ${flexLegs===n?color:"#30363d"}`,borderRadius:4,cursor:"pointer"}}>{n}-Man Flex</button>))}
+          </div>
+        </div>
+      )}
+
+      {/* Flex tiers editor */}
+      {betType==="flex"&&tiers&&(
+        <div style={{marginBottom:12,padding:"10px 12px",background:"#161b22",borderRadius:6}}>
+          <span style={secLabel}>PAYOUT TIERS — click value to edit</span>
+          {tiers.map((t,i)=>(<TierRow key={i} tier={t} onChange={u=>updateTier(i,u)}/>))}
+        </div>
+      )}
+
+      {/* Power payout */}
+      {betType==="power"&&(
+        <div style={{marginBottom:12,padding:"10px 12px",background:"#161b22",borderRadius:6}}>
+          <span style={secLabel}>POWER PLAY</span>
+          <div style={{display:"flex",gap:8,alignItems:"center",marginBottom:8}}>
+            <span style={{color:"#8b949e",fontSize:17,width:40}}>{legs}/{legs}</span>
+            <input type="number" value={payout} step="0.1" min="1" onChange={e=>onChange({...raw,payout:parseFloat(e.target.value)||payout})} style={{flex:1,background:"#0d1117",border:"1px solid #30363d",borderRadius:4,color:"#fff",fontSize:18,padding:"7px 10px",fontFamily:"inherit"}}/>
+            <span style={{color:"#484f58",fontSize:17}}>× payout</span>
+          </div>
+          <Slider label="Legs" value={legs} min={2} max={6} step={1} decimals={0} onChange={v=>onChange({...raw,legs:v})} accent={color}/>
+        </div>
+      )}
+
+      {/* Core sliders grid */}
+      <div className="grid2" style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:14,marginBottom:12}}>
+        <Slider label={betType==="flex"?"Per-leg win %":betType==="power"?"All-leg hit %":"Win %"} value={winPct} min={0.5} max={betType==="flex"?85:betType==="power"?50:85} step={0.01} accent={color} onChange={v=>onChange({...raw,winPct:v})}/>
+
+        {betType==="straight"&&(
+          <div>
+            <div style={{display:"flex",justifyContent:"space-between",fontSize:17,marginBottom:3}}><span style={{color:"#8b949e"}}>American Odds</span><span style={{color,fontWeight:700,fontSize:18}}>{fmtOdds(americanOdds)}</span></div>
+            <input type="range" min={-500} max={500} step={1} value={americanOdds} onChange={e=>{let v=Number(e.target.value);if(v>-100&&v<100)v=v>=0?100:-100;onChange({...raw,americanOdds:v});}} style={{width:"100%",accentColor:color}}/>
+            <div style={{display:"flex",justifyContent:"space-between",fontSize:17,color:"#484f58",marginTop:2}}><span>-500 (fav)</span><span>+500 (dog)</span></div>
+          </div>
+        )}
+
+        <Slider label="Plays/day" value={playsPerDay} min={0} max={25} step={1} decimals={0} accent={color} onChange={v=>onChange({...raw,playsPerDay:v})}/>
+        <Slider label="Allocation" value={raw.allocation*100} min={0.01} max={60} step={0.01} suffix="%" accent={color} onChange={v=>onChange({...raw,allocation:v/100})}/>
+      </div>
+
+      {betType==="straight"&&(
+        <div style={infoBox}>
+          <span style={{color:"#fff"}}>Payout: </span><span style={{color}}>{effPayout.toFixed(3)}×</span>
+          {"  ·  "}
+          <span style={{color:"#fff"}}>EV: </span><span style={{color:evNum>=0?"#4ade80":"#f97316",fontWeight:700}}>{evNum>=0?"+":""}{evNum.toFixed(2)}%</span>
+        </div>
+      )}
+
+      {/* Model EV for flex */}
+      {betType==="flex"&&(
+        <div style={{marginBottom:12,padding:"10px 12px",background:"#161b22",borderRadius:6}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:6}}>
+            <span style={secLabel}>MODEL EV OVERRIDE</span>
+            <button onClick={()=>onChange({...raw,modelEV:modelEV==null?9.5:null})} style={{fontSize:18,fontFamily:"inherit",padding:"3px 10px",background:modelEV!=null?`${color}22`:"#0d1117",color:modelEV!=null?color:"#8b949e",border:`1px solid ${modelEV!=null?color:"#30363d"}`,borderRadius:4,cursor:"pointer"}}>{modelEV!=null?"✓ Active":"Enable"}</button>
+          </div>
+          {modelEV!=null&&(
+            <>
+              <Slider label="Model EV %" value={modelEV} min={-50} max={100} step={0.01} accent={color} onChange={v=>onChange({...raw,modelEV:v})}/>
+              <div style={{marginTop:8,display:"grid",gridTemplateColumns:"1fr 1fr",gap:"2px 14px",fontSize:18,lineHeight:1.9}}>
+                <span style={{color:"#8b949e"}}>Tier EV:</span><span style={{color:"#f0c674"}}>{evNum.toFixed(1)}%</span>
+                <span style={{color:"#8b949e"}}>Model EV:</span><span style={{color:"#4ade80",fontWeight:700}}>{modelEV}%</span>
+                <span style={{color:"#8b949e"}}>Edge over tiers:</span><span style={{color:(modelEV-evNum)>=0?"#4ade80":"#f97316",fontWeight:700}}>{(modelEV-evNum)>=0?"+":""}{(modelEV-evNum).toFixed(1)}%</span>
+                {modelLegP&&<><span style={{color:"#8b949e"}}>Implied leg prob:</span><span style={{color}}>{(modelLegP*100).toFixed(2)}%</span></>}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Sizing */}
+      <div>
+        <span style={secLabel}>BET SIZING</span>
+        <SizingToggle sizingMode={sizingMode} color={color} onChange={v=>onChange({...raw,sizingMode:v})}/>
+        {sizingMode==="flat"
+          ?<div style={{marginTop:8}}><Slider label="Flat %" value={flatPct} min={0.01} max={15} step={0.01} accent={color} onChange={v=>onChange({...raw,flatPct:v})}/><div style={{marginTop:4,fontSize:17,color:"#484f58"}}>Kelly refs → Full:{fullK}% · ½:{halfK}% · ¼:{quartK}%</div></div>
+          :<div style={infoBox}>Active: <span style={{color,fontWeight:700}}>{activeK}% of slice</span>{"  ·  "}Full={fullK}% · ½={halfK}% · ¼={quartK}%</div>
+        }
+      </div>
+    </div>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// JOURNAL
+// ══════════════════════════════════════════════════════════════════════════════
+function Journal({entries,onAdd,onDelete,startBank}){
+  const [week,setWeek]=useState(1),[bal,setBal]=useState(""),[note,setNote]=useState("");
+  const iStyle={background:"#0d1117",border:"1px solid #30363d",borderRadius:4,color:"#fff",fontSize:18,padding:"6px 8px",fontFamily:"inherit",width:"100%"};
+  const submit=()=>{const b=parseFloat(bal);if(!b||b<0)return;onAdd({week,balance:b,note});setBal("");setNote("");};
+  return(
+    <div style={{background:"#161b22",border:"1px solid #30363d",borderRadius:8,padding:16,marginBottom:20}}>
+      <div style={{fontSize:17,letterSpacing:2,color:"#8b949e",marginBottom:12}}>📓 BANKROLL JOURNAL</div>
+      <div style={{display:"grid",gridTemplateColumns:"90px 140px 1fr 80px",gap:8,marginBottom:14,alignItems:"end"}}>
+        <div><div style={{fontSize:18,color:"#8b949e",marginBottom:3}}>Week</div><input type="number" value={week} min={0} max={500} onChange={e=>setWeek(Number(e.target.value))} style={iStyle}/></div>
+        <div><div style={{fontSize:18,color:"#8b949e",marginBottom:3}}>Balance ($)</div><input type="number" value={bal} placeholder="e.g. 1240" onChange={e=>setBal(e.target.value)} style={iStyle}/></div>
+        <div><div style={{fontSize:18,color:"#8b949e",marginBottom:3}}>Note (optional)</div><input type="text" value={note} placeholder="e.g. good week Fliff" onChange={e=>setNote(e.target.value)} style={iStyle}/></div>
+        <button onClick={submit} style={{padding:"6px 14px",background:"#238636",color:"#fff",border:"none",borderRadius:4,fontSize:18,fontFamily:"inherit",fontWeight:700,cursor:"pointer",height:34,alignSelf:"end"}}>+ Add</button>
+      </div>
+      {entries.length>0?(
+        <table style={{width:"100%",borderCollapse:"collapse",fontSize:17}}>
+          <thead><tr style={{color:"#8b949e",borderBottom:"1px solid #21262d"}}>{["Week","Balance","vs Start","Note",""].map(h=>(<th key={h} style={{padding:"5px 10px",textAlign:"left",fontWeight:500}}>{h}</th>))}</tr></thead>
+          <tbody>{entries.sort((a,b)=>a.week-b.week).map((e,i)=>{const diff=e.balance-startBank;return(<tr key={i} style={{borderBottom:"1px solid #21262d22"}}><td style={{padding:"6px 10px",color:"#58a6ff"}}>W{e.week}</td><td style={{padding:"6px 10px",color:"#f0c674",fontWeight:700}}>{fmt(e.balance)}</td><td style={{padding:"6px 10px",color:diff>=0?"#4ade80":"#f97316"}}>{diff>=0?"+":""}{fmt(diff)}</td><td style={{padding:"6px 10px",color:"#8b949e"}}>{e.note}</td><td style={{padding:"6px 10px"}}><button onClick={()=>onDelete(i)} style={{background:"none",border:"none",color:"#484f58",cursor:"pointer",fontSize:17}}>✕</button></td></tr>);})}</tbody>
+        </table>
+      ):<div style={{fontSize:17,color:"#484f58"}}>No entries yet — log your real weekly balance to compare against the sim.</div>}
+    </div>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// KELLY ANALYSIS
+// ══════════════════════════════════════════════════════════════════════════════
+function KellyAnalysis({platforms,startBank}){
+  const hydrated=hydrate(platforms.filter(p=>p.enabled));
+  const totalAlloc=platforms.filter(p=>p.enabled).reduce((s,p)=>s+p.allocation,0);
+  return(
+    <div style={{background:"#161b22",border:"1px solid #30363d",borderRadius:8,padding:16,marginBottom:20}}>
+      <div style={{fontSize:17,letterSpacing:2,color:"#8b949e",marginBottom:4}}>📐 KELLY ANALYSIS</div>
+      <div style={{fontSize:18,color:"#484f58",marginBottom:12}}>Optimal sizing recommendations per platform</div>
+      <div style={{overflowX:"auto"}}>
+        <table style={{width:"100%",borderCollapse:"collapse",fontSize:17,minWidth:600}}>
+          <thead><tr style={{color:"#8b949e",borderBottom:"1px solid #21262d"}}>{["Platform","EV","Full K","½ K","¼ K","Active","Alloc","Daily Edge"].map(h=>(<th key={h} style={{padding:"6px 10px",textAlign:"right",fontWeight:500,whiteSpace:"nowrap"}}>{h}</th>))}</tr></thead>
+          <tbody>
+            {hydrated.map((p,i)=>{
+              const fk=(kellyForPlatform(p)*100).toFixed(2),hk=(kellyForPlatform(p)*50).toFixed(2),qk=(kellyForPlatform(p)*25).toFixed(2),active=(getSizingFraction(p)*100).toFixed(2);
+              let evPct=0;
+              if(p.betType==="straight")evPct=straightEV(p.winProb,p.payout);
+              else if(p.betType==="power")evPct=powerEV(p.legWinProb,p.legs,p.payout);
+              else evPct=flexEVFromTiers(p.legWinProb,p.tiers);
+              const dailyEdge=startBank*p.allocation*getSizingFraction(p)*(evPct/100)*p.playsPerDay;
+              const overK=parseFloat(active)>parseFloat(fk)+0.5,underK=parseFloat(active)<parseFloat(qk)-0.5&&parseFloat(fk)>0.5;
+              return(<tr key={p.id} style={{borderBottom:"1px solid #21262d22"}}>
+                <td style={{padding:"7px 10px",color:p.color,fontWeight:700}}>{p.icon} {p.short}</td>
+                <td style={{padding:"7px 10px",textAlign:"right",color:evPct>=0?"#f0c674":"#f97316"}}>{evPct.toFixed(1)}%</td>
+                <td style={{padding:"7px 10px",textAlign:"right",color:"#8b949e"}}>{fk}%</td>
+                <td style={{padding:"7px 10px",textAlign:"right",color:"#8b949e"}}>{hk}%</td>
+                <td style={{padding:"7px 10px",textAlign:"right",color:"#8b949e"}}>{qk}%</td>
+                <td style={{padding:"7px 10px",textAlign:"right",color:overK?"#f97316":underK?"#58a6ff":"#4ade80",fontWeight:700}}>{active}%{overK?" ⚠":""}</td>
+                <td style={{padding:"7px 10px",textAlign:"right",color:"#8b949e"}}>{(p.allocation*100).toFixed(0)}%</td>
+                <td style={{padding:"7px 10px",textAlign:"right",color:dailyEdge>=0?"#34d399":"#f97316"}}>{dailyEdge>=0?"+":""}{fmt(dailyEdge)}</td>
+              </tr>);
+            })}
+          </tbody>
+          <tfoot><tr style={{borderTop:"1px solid #30363d"}}>
+            <td colSpan={6} style={{padding:"7px 10px",color:"#8b949e",fontSize:18}}>Total alloc: <span style={{color:totalAlloc>1?"#f97316":totalAlloc<0.8?"#58a6ff":"#4ade80",fontWeight:700}}>{(totalAlloc*100).toFixed(0)}%</span>{totalAlloc>1&&" ⚠ over 100%"}{totalAlloc<0.8&&" · uninvested capital"}</td>
+            <td colSpan={2} style={{padding:"7px 10px",textAlign:"right",fontSize:18,color:"#8b949e"}}>Total daily edge: <span style={{color:"#34d399",fontWeight:700}}>{fmt(hydrated.reduce((s,p)=>{let ev=0;if(p.betType==="straight")ev=straightEV(p.winProb,p.payout);else if(p.betType==="power")ev=powerEV(p.legWinProb,p.legs,p.payout);else ev=flexEVFromTiers(p.legWinProb,p.tiers);return s+startBank*p.allocation*getSizingFraction(p)*(ev/100)*p.playsPerDay;},0))}</span></td>
+          </tr></tfoot>
+        </table>
+      </div>
+      <div style={{marginTop:10,fontSize:18,color:"#484f58"}}>🟠 above full Kelly · 🔵 below ¼ Kelly · 🟢 within ¼–full Kelly range</div>
+    </div>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// RESULTS PANEL
+// ══════════════════════════════════════════════════════════════════════════════
+function ResultsPanel({pctiles,baseline,weeks,accent,deposited,hysaRate,startBank,weeklyDep,alloc,journalEntries}){
+  if(!pctiles.length)return(<div style={{padding:40,textAlign:"center",color:"#484f58",fontSize:17}}>No active platforms selected. Enable platforms and run simulation.</div>);
+  const finalP=pctiles[pctiles.length-1],finalBL=baseline[baseline.length-1]??0;
+  const jPoints=journalEntries.map(e=>({week:e.week,balance:e.balance}));
+  return(
+    <>
+      <div style={{background:"#0d1117",border:"1px solid #30363d",borderRadius:8,padding:16,marginBottom:16}}>
+        <Chart percentiles={pctiles} baseline={baseline} weeks={weeks} accent={accent} journalPoints={jPoints}/>
+        <div style={{display:"flex",flexWrap:"wrap",gap:14,marginTop:12,fontSize:17,color:"#8b949e"}}>
+          <LegendItem color="#fff" label="Median (p50)"/>
+          <LegendItem color="#f0c674" label="Mean"/>
+          <LegendItem color={accent} label="p25–p75 band"/>
+          <LegendItem color="rgba(252,129,74,0.7)" label="p10 (bad luck)"/>
+          <LegendItem color="#4ade80" label={`HYSA ${hysaRate}%`} dashed/>
+          {jPoints.length>0&&<LegendItem color="#f0c674" label="Actual (journal)" dot/>}
+        </div>
+      </div>
+      <div style={{background:"#161b22",border:"1px solid #30363d",borderRadius:8,padding:16,marginBottom:16}}>
+        <div style={{fontSize:17,letterSpacing:2,color:"#8b949e",marginBottom:12}}>WEEK {weeks} OUTCOMES</div>
+        <div className="grid6" style={{display:"grid",gridTemplateColumns:"repeat(6,1fr)",gap:10,marginBottom:14}}>
+          {[{label:"Deposited",val:fmt(deposited),sub:"total in",color:"#8b949e"},{label:`HYSA ${hysaRate}%`,val:fmt(finalBL),sub:"flat acct",color:"#4ade80"},{label:"P10 (bear)",val:fmt(finalP.p10),sub:"worst 10%",color:"#f97316"},{label:"Median",val:fmt(finalP.p50),sub:"50th pct",color:"#fff"},{label:"Mean",val:fmt(finalP.mean),sub:"avg run",color:"#f0c674"},{label:"P90 (bull)",val:fmt(finalP.p90),sub:"best 10%",color:"#58a6ff"}].map((s,i)=>(
+            <div key={i} style={{textAlign:"center"}}><div style={{fontSize:18,fontWeight:700,color:s.color}}>{s.val}</div><div style={{fontSize:18,color:"#8b949e",marginTop:3}}>{s.label}</div><div style={{fontSize:17,color:"#484f58"}}>{s.sub}</div></div>
+          ))}
+        </div>
+        <div style={{padding:"10px 12px",background:"#0d1117",borderRadius:6,fontSize:17,color:"#8b949e",lineHeight:2.1}}>
+          {[{label:"Median vs HYSA",val:finalP.p50-finalBL},{label:"P10 vs HYSA",val:finalP.p10-finalBL}].map(({label,val})=>(<div key={label}><span style={{color:"#f0c674"}}>{label}: </span><span style={{color:val>=0?"#4ade80":"#f97316",fontWeight:700}}>{val>=0?"+":""}{fmt(val)} ({val>=0?"+":""}{finalBL?((val/finalBL)*100).toFixed(1):0}%)</span></div>))}
+          <div><span style={{color:"#f0c674"}}>Ruin risk (p10 &lt; $100): </span><span style={{color:finalP.p10<100?"#f97316":"#34d399"}}>{finalP.p10<100?"⚠ elevated":"✓ low"}</span></div>
+        </div>
+      </div>
+      <div style={{background:"#161b22",border:"1px solid #30363d",borderRadius:8,padding:16,overflowX:"auto"}}>
+        <div style={{fontSize:17,letterSpacing:2,color:"#8b949e",marginBottom:10}}>WEEKLY MILESTONES</div>
+        <table style={{width:"100%",borderCollapse:"collapse",fontSize:17,minWidth:700}}>
+          <thead><tr style={{color:"#8b949e",borderBottom:"1px solid #21262d"}}>{["Wk","Deposited","HYSA","P10","P25","Median","Mean","P75","P90","Actual"].map(h=>(<th key={h} style={{padding:"5px 10px",textAlign:"right",fontWeight:500}}>{h}</th>))}</tr></thead>
+          <tbody>
+            {pctiles.filter((_,i)=>i===0||i%Math.max(1,Math.floor(weeks/8))===0||i===weeks).map(p=>{
+              const bl=baseline[p.week]??0,actual=journalEntries.find(e=>e.week===p.week);
+              return(<tr key={p.week} style={{borderBottom:"1px solid #21262d22"}}>
+                <td style={{padding:"6px 10px",color:accent}}>W{p.week}</td>
+                <td style={{padding:"6px 10px",textAlign:"right",color:"#484f58"}}>{fmt((startBank+weeklyDep*p.week)*alloc)}</td>
+                <td style={{padding:"6px 10px",textAlign:"right",color:"#4ade80"}}>{fmt(bl)}</td>
+                {[{v:p.p10,c:"#f97316"},{v:p.p25,c:"#8b949e"},{v:p.p50,c:"#fff"},{v:p.mean,c:"#f0c674"},{v:p.p75,c:"#34d399"},{v:p.p90,c:"#58a6ff"}].map(({v,c},i)=>(<td key={i} style={{padding:"6px 10px",textAlign:"right",color:c}}>{fmt(v)}</td>))}
+                <td style={{padding:"6px 10px",textAlign:"right",color:"#f0c674"}}>{actual?fmt(actual.balance):"—"}</td>
+              </tr>);
+            })}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+// ══════════════════════════════════════════════════════════════════════════════
+// MAIN APP
+// ══════════════════════════════════════════════════════════════════════════════
+function App(){
+  const [startBank,setStartBank]=useState(500);
+  const [weeklyDep,setWeeklyDep]=useState(250);
+  const [weeks,setWeeks]=useState(12);
+  const [iterations,setIterations]=useState(500);
+  const [hysaRate,setHysaRate]=useState(4.5);
+  const [platforms,setPlatforms]=useState(INIT_PLATFORMS);
+  const [selectedIds,setSelectedIds]=useState(["all"]);
+  const [data,setData]=useState(null);
+  const [running,setRunning]=useState(false);
+  const [journal,setJournal]=useState([]);
+  const [activeSection,setActiveSection]=useState("sim");
+  const [expandedPlatform,setExpandedPlatform]=useState(null);
+
+  const updatePlatform=(id,updated)=>setPlatforms(prev=>prev.map(p=>p.id===id?updated:p));
+  const togglePlatform=(id)=>setPlatforms(prev=>prev.map(p=>p.id===id?{...p,enabled:!p.enabled}:p));
+  const toggleSelected=(id)=>{
+    if(id==="all"){setSelectedIds(["all"]);return;}
+    setSelectedIds(prev=>{const without=prev.filter(x=>x!=="all"&&x!==id),has=prev.includes(id),next=has?without:[...without,id];return next.length===0?["all"]:next;});
+  };
+
+  const getActivePlatforms=useCallback(()=>{
+    const enabled=platforms.filter(p=>p.enabled);
+    if(selectedIds.includes("all"))return enabled;
+    return enabled.filter(p=>selectedIds.includes(p.id));
+  },[platforms,selectedIds]);
+
+  const simulate=useCallback(()=>{
+    setRunning(true);
+    setTimeout(()=>{
+      const active=getActivePlatforms(),params=hydrate(active);
+      const pctiles=runMC(iterations,weeks,startBank,weeklyDep,params);
+      const bl=buildBaseline(weeks,startBank,weeklyDep,hysaRate/100);
+      setData({pctiles,bl});setRunning(false);
+    },30);
+  },[getActivePlatforms,iterations,weeks,startBank,weeklyDep,hysaRate]);
+
+  useEffect(()=>{simulate();},[]);
+
+  const activePlatforms=getActivePlatforms();
+  const totalAlloc=activePlatforms.reduce((s,p)=>s+p.allocation,0);
+  const alloc=selectedIds.includes("all")?1:totalAlloc;
+  const deposited=startBank+weeklyDep*weeks;
+  const accent=selectedIds.includes("all")?"#58a6ff":platforms.find(p=>p.id===selectedIds[0])?.color??"#58a6ff";
+
+  const btn=(active,label,onClick,col="#58a6ff")=>(<button onClick={onClick} style={{flex:1,padding:"9px 6px",fontSize:17,fontFamily:"inherit",fontWeight:active?700:400,background:active?"#21262d":"#161b22",color:active?col:"#8b949e",border:`1px solid ${active?col:"#30363d"}`,borderRadius:6,cursor:"pointer"}}>{label}</button>);
+
+  return(
+    <div style={{minHeight:"100vh",background:"#0d1117",color:"#e6edf3",fontFamily:"'Cascadia Code','Consolas',monospace",padding:"28px 24px",maxWidth:900,margin:"0 auto"}}>
+
+      {/* Header */}
+      <div style={{marginBottom:22}}>
+        <div style={{fontSize:18,letterSpacing:4,color:"#58a6ff",textTransform:"uppercase",marginBottom:5}}>Monte Carlo Simulator</div>
+        <h1 style={{margin:0,fontSize:26,fontWeight:700,color:"#fff",letterSpacing:-0.5}}>Sports Betting Portfolio</h1>
+        <div style={{fontSize:17,color:"#8b949e",marginTop:5}}>{iterations.toLocaleString()} iterations · {weeks}W · {platforms.filter(p=>p.enabled).length}/9 platforms active</div>
+      </div>
+
+      {/* Section nav */}
+      <div className="section-nav" style={{display:"flex",gap:4,marginBottom:22}}>
+        {btn(activeSection==="sim","📈 Simulation",()=>setActiveSection("sim"))}
+        {btn(activeSection==="kelly","📐 Kelly Analysis",()=>setActiveSection("kelly"))}
+        {btn(activeSection==="journal","📓 Journal",()=>setActiveSection("journal"))}
+      </div>
+
+      {/* Platform view selector */}
+      <div style={{marginBottom:16}}>
+        <div style={{fontSize:18,letterSpacing:2,color:"#8b949e",marginBottom:8}}>VIEW — select platforms for simulation</div>
+        <div className="grid5 platform-grid" style={{display:"grid",gridTemplateColumns:"repeat(5,1fr)",gap:5,marginBottom:8}}>
+          <button onClick={()=>toggleSelected("all")} style={{padding:"7px 4px",fontSize:18,fontFamily:"inherit",fontWeight:700,background:selectedIds.includes("all")?"#58a6ff22":"#161b22",color:selectedIds.includes("all")?"#58a6ff":"#8b949e",border:`1px solid ${selectedIds.includes("all")?"#58a6ff":"#30363d"}`,borderRadius:5,cursor:"pointer"}}>📊 All Active</button>
+          {platforms.map(p=>{const isSel=selectedIds.includes(p.id);return(<button key={p.id} onClick={()=>toggleSelected(p.id)} style={{padding:"7px 4px",fontSize:18,fontFamily:"inherit",fontWeight:isSel?700:400,background:!p.enabled?"#0d1117":isSel?`${p.color}22`:"#161b22",color:!p.enabled?"#30363d":isSel?p.color:"#8b949e",border:`1px solid ${!p.enabled?"#21262d":isSel?p.color:"#30363d"}`,borderRadius:5,cursor:"pointer",opacity:p.enabled?1:0.4}}>{p.icon} {p.short}</button>);})}
+        </div>
+
+        {/* Enable/disable row */}
+        <div style={{display:"flex",flexWrap:"wrap",gap:4,marginBottom:12,alignItems:"center"}}>
+          <span style={{fontSize:18,color:"#484f58",marginRight:4}}>Enable/disable:</span>
+          {platforms.map(p=>(<button key={p.id} onClick={()=>togglePlatform(p.id)} style={{padding:"5px 11px",fontSize:18,fontFamily:"inherit",background:p.enabled?`${p.color}18`:"#161b22",color:p.enabled?p.color:"#484f58",border:`1px solid ${p.enabled?p.color+"44":"#21262d"}`,borderRadius:4,cursor:"pointer"}}>{p.enabled?"✓":"○"} {p.short}</button>))}
+        </div>
+
+        {/* Platform settings accordion */}
+        <div style={{fontSize:18,color:"#484f58",marginBottom:6}}>Edit platform settings:</div>
+        <div style={{display:"flex",flexWrap:"wrap",gap:4,marginBottom:10}}>
+          {platforms.filter(p=>p.enabled).map(p=>(<button key={p.id} onClick={()=>setExpandedPlatform(expandedPlatform===p.id?null:p.id)} style={{padding:"6px 13px",fontSize:18,fontFamily:"inherit",background:expandedPlatform===p.id?`${p.color}22`:"#161b22",color:expandedPlatform===p.id?p.color:"#8b949e",border:`1px solid ${expandedPlatform===p.id?p.color:"#30363d"}`,borderRadius:4,cursor:"pointer"}}>{p.icon} {p.short} {expandedPlatform===p.id?"▲":"▼"}</button>))}
+        </div>
+        {expandedPlatform&&platforms.find(p=>p.id===expandedPlatform&&p.enabled)&&(
+          <PlatformPanel raw={platforms.find(p=>p.id===expandedPlatform)} onChange={u=>updatePlatform(expandedPlatform,u)}/>
+        )}
+      </div>
+
+      {/* Allocation warning */}
+      {totalAlloc>1.005&&(<div style={{marginBottom:12,padding:"9px 13px",background:"#f9731622",border:"1px solid #f97316",borderRadius:6,fontSize:17,color:"#f97316"}}>⚠ Total allocation {(totalAlloc*100).toFixed(0)}% exceeds 100% — reduce platform allocations.</div>)}
+
+      {/* Portfolio settings */}
+      <div style={{background:"#161b22",border:"1px solid #30363d",borderRadius:8,padding:18,marginBottom:22}}>
+        <div style={{fontSize:18,letterSpacing:2,color:"#8b949e",marginBottom:14}}>PORTFOLIO SETTINGS</div>
+        <div className="grid3" style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:16}}>
+          <Slider label="Starting bankroll ($)" value={startBank} min={100} max={10000} step={0.01} onChange={setStartBank}/>
+          <Slider label="Weekly deposit ($)" value={weeklyDep} min={0} max={2000} step={0.01} onChange={setWeeklyDep}/>
+          <Slider label="Weeks" value={weeks} min={4} max={104} step={1} onChange={setWeeks} decimals={0}/>
+          <Slider label="Iterations" value={iterations} min={100} max={2000} step={100} onChange={setIterations} decimals={0}/>
+          <Slider label="HYSA APY %" value={hysaRate} min={0.5} max={8} step={0.01} onChange={setHysaRate}/>
+        </div>
+        <button onClick={simulate} disabled={running} style={{marginTop:16,padding:"11px 28px",fontSize:17,fontFamily:"inherit",fontWeight:700,background:running?"#21262d":"#238636",color:running?"#8b949e":"#fff",border:"none",borderRadius:6,cursor:running?"default":"pointer",letterSpacing:1}}>
+          {running?"⏳ SIMULATING…":"▶ RUN SIMULATION"}
+        </button>
+      </div>
+
+      {/* View label for subset */}
+      {!selectedIds.includes("all")&&(<div style={{marginBottom:12,padding:"8px 13px",background:`${accent}12`,border:`1px solid ${accent}44`,borderRadius:6,fontSize:17,color:accent}}>Showing: {selectedIds.map(id=>platforms.find(p=>p.id===id)?.short).join(" + ")} · alloc {(totalAlloc*100).toFixed(0)}%</div>)}
+
+      {/* Sections */}
+      {activeSection==="sim"&&data&&(<ResultsPanel pctiles={data.pctiles} baseline={data.bl} weeks={weeks} accent={accent} deposited={deposited} hysaRate={hysaRate} startBank={startBank} weeklyDep={weeklyDep} alloc={alloc} journalEntries={journal}/>)}
+      {activeSection==="kelly"&&(<KellyAnalysis platforms={platforms} startBank={startBank}/>)}
+      {activeSection==="journal"&&(<Journal entries={journal} startBank={startBank} onAdd={e=>setJournal(prev=>[...prev,e])} onDelete={i=>setJournal(prev=>prev.filter((_,idx)=>idx!==i))}/>)}
+
+      <div style={{marginTop:24,fontSize:18,color:"#484f58",lineHeight:1.7,borderTop:"1px solid #21262d",paddingTop:14}}>
+        ⚠ Idealized simulation: constant EV, independent plays, no platform limits or withdrawal friction. Real results vary. Gambling involves risk of total loss.
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+
+<script>
+// Register service worker for offline PWA support
+if('serviceWorker' in navigator){
+  window.addEventListener('load',()=>{
+    navigator.serviceWorker.register('sw.js')
+      .then(r=>console.log('SW registered'))
+      .catch(e=>console.log('SW error',e));
+  });
+}
+</script>
+</body>
+</html>
